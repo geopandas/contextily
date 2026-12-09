@@ -17,6 +17,7 @@ Contents
    places_guide
    warping_guide
    working_with_local_files
+   cartopy
    providers_deepdive
    friends_gee
    friends_cenpy_osmnx
