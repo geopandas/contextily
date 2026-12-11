@@ -1103,3 +1103,93 @@ def test_retryer_raises_when_retries_exhausted():
                 max_retries=0,
                 headers={},
             )
+
+
+def test_attribution_zorder():
+    """Attribution text defaults to a zorder above overlay tiles (zorder=9)
+    and respects an explicit zorder override (see GH#177)."""
+    fig, ax = matplotlib.pyplot.subplots(1)
+    txt = cx.add_attribution(ax, "Test")
+    assert txt.get_zorder() == 10
+
+    txt_custom = cx.add_attribution(ax, "Custom", zorder=5)
+    assert txt_custom.get_zorder() == 5
+    matplotlib.pyplot.close(fig)
+
+
+def test_overlay_does_not_obscure_attribution():
+    """Overlay label tiles (default zorder=9) must not obscure attribution text,
+    including when a custom high zorder is passed to add_basemap (see GH#177)."""
+    from xyzservices import TileProvider
+
+    def make_png_response(rgba):
+        arr = np.broadcast_to(np.array(rgba, dtype=np.uint8), (256, 256, 4)).copy()
+        buf = io.BytesIO()
+        Image.fromarray(arr, mode="RGBA").save(buf, format="PNG")
+        resp = MagicMock()
+        resp.status_code = 200
+        resp.content = buf.getvalue()
+        resp.raise_for_status = MagicMock()
+        return resp
+
+    white_resp = make_png_response([255, 255, 255, 255])
+    red_resp = make_png_response([255, 0, 0, 255])
+
+    def fake_get(url, **kwargs):
+        return red_resp if "/labels/" in url else white_resp
+
+    base_provider = TileProvider(
+        name="TestBase",
+        url="https://example.com/base/{z}/{x}/{y}.png",
+        attribution="Base attribution",
+    )
+    overlay_provider = TileProvider(
+        name="CartoDB.PositronOnlyLabels",
+        url="https://example.com/labels/{z}/{x}/{y}.png",
+        attribution="Overlay attribution",
+    )
+
+    x1, x2, y1, y2 = [
+        -11740727.544603072,
+        -11701591.786121061,
+        4852834.0517692715,
+        4891969.810251278,
+    ]
+
+    with patch("contextily.tile.requests.get", side_effect=fake_get):
+        fig, ax = matplotlib.pyplot.subplots(1, figsize=(4, 4), dpi=100)
+        ax.set_xlim(x1, x2)
+        ax.set_ylim(y1, y2)
+
+        cx.add_basemap(ax, zoom=10, source=base_provider)
+        cx.add_basemap(ax, zoom=10, source=overlay_provider, attribution=False)
+
+        assert len(ax.images) == 2
+        overlay_img = ax.images[1]
+        assert overlay_img.get_zorder() == 9
+        assert len(ax.texts) == 1
+        assert ax.texts[0].get_zorder() > overlay_img.get_zorder()
+
+        # Render and verify dark attribution text pixels appear on top of the
+        # solid-red opaque overlay inside the axes region.
+        fig.canvas.draw()
+        buf = np.asarray(fig.canvas.buffer_rgba())
+        bbox = ax.get_window_extent()
+        h = buf.shape[0]
+        row_start = max(0, int(np.ceil(h - bbox.y1)) + 2)
+        row_end = min(h, int(np.floor(h - bbox.y0)) - 2)
+        col_start = max(0, int(np.ceil(bbox.x0)) + 2)
+        col_end = min(buf.shape[1], int(np.floor(bbox.x1)) - 2)
+        interior = buf[row_start:row_end, col_start:col_end, :3]
+        dark_pixels = np.all(interior < 80, axis=-1)
+        assert dark_pixels.any()
+        matplotlib.pyplot.close(fig)
+
+        # Custom high zorder on add_basemap should still keep attribution on top
+        fig2, ax2 = matplotlib.pyplot.subplots(1)
+        ax2.set_xlim(x1, x2)
+        ax2.set_ylim(y1, y2)
+        cx.add_basemap(ax2, zoom=10, source=overlay_provider, zorder=20)
+        assert ax2.images[0].get_zorder() == 20
+        assert ax2.texts[0].get_zorder() > 20
+        matplotlib.pyplot.close(fig2)
