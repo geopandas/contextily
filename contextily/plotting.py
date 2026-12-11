@@ -208,7 +208,7 @@ def add_basemap(
     # Plotting
     if image.shape[2] == 1:
         image = image[:, :, 0]
-    _ = ax.imshow(
+    im = ax.imshow(
         image,
         extent=extent,
         interpolation=interpolation,
@@ -233,7 +233,12 @@ def add_basemap(
     if isinstance(source, (dict, TileProvider)) and attribution is None:
         attribution = source.get("attribution")
     if attribution:
-        add_attribution(ax, attribution, font_size=attribution_size)
+        add_attribution(
+            ax,
+            attribution,
+            font_size=attribution_size,
+            zorder=max(10, im.get_zorder() + 1),
+        )
 
     return
 
@@ -297,6 +302,8 @@ def add_attribution(ax, text, font_size=ATTRIBUTION_SIZE, **kwargs):
         [Optional. Defaults to 8] Font size in which to render
         the attribution text.
     **kwargs : Additional keywords to pass to the matplotlib `text` method.
+        By default, `zorder` is set to 10 so attribution text is drawn above
+        overlay tile layers (which default to `zorder=9`).
 
     Returns
     -------
@@ -308,6 +315,7 @@ def add_attribution(ax, text, font_size=ATTRIBUTION_SIZE, **kwargs):
     # details on the issue
     draw()
 
+    kwargs.setdefault("zorder", 10)
     text_artist = ax.text(
         0.005,
         0.005,
