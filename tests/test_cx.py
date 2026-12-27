@@ -122,6 +122,29 @@ def test_bounds2img(n_connections):
             )
 
 
+@pytest.mark.parametrize("template, rows", [("{y}", [0, 1]), ("{-y}", [3, 2])])
+def test_bounds2img_tile_rows(template, rows):
+    # At zoom 2 the requested area spans the two northern rows in one column.
+    source = "https://example.org/{z}/{x}/" + template
+    with patch("contextily.tile._fetch_tile") as fetch:
+        fetch.side_effect = lambda url, *args, **kwargs: np.full(
+            (1, 1, 3), int(url.rsplit("/", 1)[1]), dtype=np.uint8
+        )
+        img, extent = cx.bounds2img(
+            1, 1, 10, 70, zoom=2, source=source, ll=True, use_cache=False
+        )
+
+    assert [call.args[0] for call in fetch.call_args_list] == [
+        f"https://example.org/2/2/{row}" for row in rows
+    ]
+    np.testing.assert_array_equal(img[:, 0, 0], rows)
+    north = mt.xy_bounds(2, 0, 2)
+    south = mt.xy_bounds(2, 1, 2)
+    assert_array_almost_equal(
+        extent, (north.left, north.right, south.bottom, north.top), decimal=TOL
+    )
+
+
 def test_custom_headers():
     """Test that custom headers are properly passed to tile requests."""
     w, s, e, n = (
