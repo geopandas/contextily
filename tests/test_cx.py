@@ -13,6 +13,7 @@ from numpy.testing import assert_array_almost_equal
 from unittest.mock import patch, MagicMock
 import io
 from PIL import Image
+from joblib import Memory
 import geopy
 
 
@@ -23,8 +24,33 @@ ADJUST = -3  # To save download size / time
 # Tile
 
 
-@pytest.mark.network
-def test_bounds2raster():
+def _sample_tile(tile_url, wait, max_retries, headers, timeout=None):
+    # Encode the pixel and tile coordinates so a flipped or misplaced tile
+    # changes the image even when the dimensions stay the same.
+    path, z, x, y = tile_url.split("?")[0].rsplit("/", 3)
+    row, col = np.indices((256, 256), dtype=np.uint8)
+    rgba = np.empty((256, 256, 4), dtype=np.uint8)
+    rgba[..., 0] = col
+    rgba[..., 1] = row
+    tile_id = (int(x) + 10 * int(y.split(".")[0]) + int(z)) % 256
+    rgba[..., 2] = tile_id if path.endswith("/positron") else 0
+    rgba[..., 3] = col if path.endswith("/labels") else 255
+    return rgba
+
+
+@pytest.fixture
+def sample_tiles(monkeypatch, tmp_path):
+    template = "https://example.test/{style}/{z}/{x}/{y}.png"
+    for provider, style in [
+        (cx.providers.CartoDB.Positron, "positron"),
+        (cx.providers.CartoDB.PositronOnlyLabels, "labels"),
+    ]:
+        monkeypatch.setitem(provider, "url", template.replace("{style}", style))
+    monkeypatch.setattr(cx.tile, "memory", Memory(tmp_path, verbose=0))
+    monkeypatch.setattr(cx.tile, "_fetch_tile", _sample_tile)
+
+
+def test_bounds2raster(sample_tiles, tmp_path):
     w, s, e, n = (
         -106.6495132446289,
         25.845197677612305,
@@ -32,9 +58,10 @@ def test_bounds2raster():
         36.49387741088867,
     )
     _ = cx.bounds2raster(
-        w, s, e, n, "test.tif", zoom=4, ll=True, source=cx.providers.CartoDB.Positron
+        w, s, e, n, tmp_path / "test.tif", zoom=4, ll=True,
+        source=cx.providers.CartoDB.Positron,
     )
-    with rio.open("test.tif") as rtr:
+    with rio.open(tmp_path / "test.tif") as rtr:
         img = np.array([band for band in rtr.read()]).transpose(1, 2, 0)
         solu = (
             -12528334.684053527,
@@ -44,14 +71,9 @@ def test_bounds2raster():
         )
         for i, j in zip(rtr.bounds, solu):
             assert round(i - j, TOL) == 0
-    # Check approximate pixel values instead of exact matches for robustness
-    assert np.allclose(img[0, 100, :], [250, 250, 248, 255], atol=10)
-    assert np.allclose(img[20, 120, :], [139, 153, 164, 255], atol=10)
-    assert np.allclose(img[200, 100, :], [250, 250, 248, 255], atol=10)
-    assert img[:, :, :3].sum() == pytest.approx(47622796, rel=0.1)
-    assert img.sum() == pytest.approx(64334476, rel=0.1)
-    assert_array_almost_equal(img[:, :, :3].mean(), 242.2220662434896, decimal=0)
-    assert_array_almost_equal(img.mean(), 245.4165496826172, decimal=0)
+    assert img.shape == (256, 256, 4)
+    np.testing.assert_array_equal(img[20, 120], [120, 20, 67, 255])
+    np.testing.assert_array_equal(img[200, 100], [100, 200, 67, 255])
 
     # multiple tiles for which result is not square
     w, s, e, n = (
@@ -61,13 +83,12 @@ def test_bounds2raster():
         51.47502370869813,
     )
     img, ext = cx.bounds2raster(
-        w, s, e, n, "test2.tif", zoom=7, ll=True, source=cx.providers.CartoDB.Positron
+        w, s, e, n, tmp_path / "test2.tif", zoom=7, ll=True,
+        source=cx.providers.CartoDB.Positron,
     )
-    with rio.open("test2.tif") as rtr:
+    with rio.open(tmp_path / "test2.tif") as rtr:
         rimg = np.array([band for band in rtr.read()]).transpose(1, 2, 0)
-        assert rimg.shape == img.shape
-        assert rimg.sum() == img.sum()
-        assert_array_almost_equal(rimg.mean(), img.mean())
+        np.testing.assert_array_equal(rimg, img)
         assert_array_almost_equal(
             ext, (0.0, 939258.2035682457, 6261721.35712164, 6887893.492833804)
         )
@@ -81,8 +102,7 @@ def test_bounds2raster():
 
 
 @pytest.mark.parametrize("n_connections", [0, 1, 16])
-@pytest.mark.network
-def test_bounds2img(n_connections):
+def test_bounds2img(n_connections, sample_tiles):
     w, s, e, n = (
         -106.6495132446289,
         25.845197677612305,
@@ -111,10 +131,9 @@ def test_bounds2img(n_connections):
         )
         for i, j in zip(ext, solu):
             assert round(i - j, TOL) == 0
-        # Check approximate pixel values instead of exact matches for robustness
-        assert np.allclose(img[0, 100, :], [250, 250, 248, 255], atol=10)
-        assert np.allclose(img[20, 120, :], [139, 153, 164, 255], atol=10)
-        assert np.allclose(img[200, 100, :], [250, 250, 248, 255], atol=10)
+        assert img.shape == (256, 256, 4)
+        np.testing.assert_array_equal(img[20, 120], [120, 20, 67, 255])
+        np.testing.assert_array_equal(img[200, 100], [100, 200, 67, 255])
     elif n_connections == 0:  # no connections should raise an error
         with pytest.raises(ValueError):
             img, ext = cx.bounds2img(
@@ -484,8 +503,7 @@ def test_retryer_with_retries():
             assert "Connection reset by peer too many times" in str(exc_info.value)
 
 
-@pytest.mark.network
-def test_warp_tiles():
+def test_warp_tiles(sample_tiles):
     w, s, e, n = (
         -106.6495132446289,
         25.845197677612305,
@@ -507,14 +525,13 @@ def test_warp_tiles():
             ]
         ),
     )
-    # Check approximate pixel values instead of exact matches for robustness
-    assert np.allclose(wimg[100, 100, :], [249, 249, 247, 255], atol=10)
-    assert np.allclose(wimg[100, 200, :], [250, 250, 248, 255], atol=10)
-    assert np.allclose(wimg[20, 120, :], [250, 250, 248, 255], atol=10)
+    # Allow one intensity level for differences in bilinear resampling.
+    np.testing.assert_allclose(wimg[100, 100, :], [93, 116, 67, 255], atol=1)
+    np.testing.assert_allclose(wimg[100, 200, :], [185, 116, 67, 255], atol=1)
+    np.testing.assert_allclose(wimg[20, 120, :], [111, 24, 67, 255], atol=1)
 
 
-@pytest.mark.network
-def test_warp_img_transform():
+def test_warp_img_transform(sample_tiles, tmp_path):
     w, s, e, n = (
         -106.6495132446289,
         25.845197677612305,
@@ -522,15 +539,16 @@ def test_warp_img_transform():
         36.49387741088867,
     )
     _ = cx.bounds2raster(
-        w, s, e, n, "test.tif", zoom=4, ll=True, source=cx.providers.CartoDB.Positron
+        w, s, e, n, tmp_path / "test.tif", zoom=4, ll=True,
+        source=cx.providers.CartoDB.Positron,
     )
-    with rio.open("test.tif") as rtr:
+    with rio.open(tmp_path / "test.tif") as rtr:
         img = np.array([band for band in rtr.read()])
         wimg, _ = cx.warp_img_transform(img, rtr.transform, rtr.crs, "epsg:4326")
-    # Check approximate pixel values instead of exact matches for robustness
-    assert np.allclose(wimg[:, 100, 100], [249, 249, 247, 255], atol=10)
-    assert np.allclose(wimg[:, 100, 200], [250, 250, 248, 255], atol=10)
-    assert np.allclose(wimg[:, 20, 120], [250, 250, 248, 255], atol=10)
+    # Allow one intensity level for differences in bilinear resampling.
+    np.testing.assert_allclose(wimg[:, 100, 100], [93, 116, 67, 255], atol=1)
+    np.testing.assert_allclose(wimg[:, 100, 200], [185, 116, 67, 255], atol=1)
+    np.testing.assert_allclose(wimg[:, 20, 120], [111, 24, 67, 255], atol=1)
 
 
 def test_howmany():
@@ -708,8 +726,7 @@ def test_add_basemap_local_source():
     assert_array_almost_equal(ax.images[0].get_array().mean(), 216.64879377, decimal=0)
 
 
-@pytest.mark.network
-def test_add_basemap_query():
+def test_add_basemap_query(sample_tiles):
     # Plot boulder bbox as in test_place
     x1, x2, y1, y2 = [
         -11740727.544603072,
@@ -728,12 +745,9 @@ def test_add_basemap_query():
     ax_extent = (x1, x2, y1, y2)
     assert ax.axis() == ax_extent
 
-    assert ax.images[0].get_array().sum() == pytest.approx(64685390, rel=0.1)
-    assert ax.images[0].get_array().shape == (256, 256, 4)
-    assert_array_almost_equal(
-        ax.images[0].get_array()[:, :, :3].mean(), 244.03656, decimal=0
-    )
-    assert_array_almost_equal(ax.images[0].get_array().mean(), 246.77742, decimal=0)
+    img = ax.images[0].get_array()
+    assert img.shape == (256, 256, 4)
+    np.testing.assert_array_equal(img[20, 120], [120, 20, 252, 255])
 
 
 @pytest.mark.network
@@ -800,41 +814,8 @@ def test_add_basemap_auto_zoom():
     assert_array_almost_equal(ax.images[0].get_array().mean(), 217.2718038, decimal=0)
 
 
-@pytest.mark.network
-@pytest.mark.parametrize(
-    "zoom_adjust, expected_extent, expected_sum_1, expected_sum_2, expected_shape",
-    [
-        # zoom_adjust and expected values where zoom_adjust == 1
-        (
-            1,
-            (
-                -11740727.544603072,
-                -11701591.786121061,
-                4852834.0517692715,
-                4891969.810251278,
-            ),
-            764169891,
-            1031556771,
-            (1024, 1024, 4),
-        ),
-        # zoom_adjust and expected values where zoom_adjust == -1
-        (
-            -1,
-            (
-                -11740727.544603072,
-                -11701591.786121061,
-                4852834.0517692715,
-                4891969.810251278,
-            ),
-            47973710,
-            64685390,
-            (256, 256, 4),
-        ),
-    ],
-)
-def test_add_basemap_zoom_adjust(
-    zoom_adjust, expected_extent, expected_sum_1, expected_sum_2, expected_shape
-):
+@pytest.mark.parametrize("zoom_adjust, size", [(1, 1024), (-1, 256)])
+def test_add_basemap_zoom_adjust(zoom_adjust, size, sample_tiles):
     x1, x2, y1, y2 = [
         -11740727.544603072,
         -11701591.786121061,
@@ -849,22 +830,19 @@ def test_add_basemap_zoom_adjust(
         ax, zoom="auto", zoom_adjust=zoom_adjust, source=cx.providers.CartoDB.Positron
     )
 
-    ax_extent = expected_extent
-    assert_array_almost_equal(ax_extent, ax.images[0].get_extent())
-
-    assert ax.images[0].get_array()[:, :, :3].sum() == pytest.approx(
-        expected_sum_1, rel=0.1
-    )
-    assert ax.images[0].get_array().sum() == pytest.approx(expected_sum_2, rel=0.1)
-    assert ax.images[0].get_array().shape == expected_shape
-    assert_array_almost_equal(
-        ax.images[0].get_array()[:, :, :3].mean(), 242.79582, decimal=0
-    )
-    assert_array_almost_equal(ax.images[0].get_array().mean(), 245.8468, decimal=0)
+    assert_array_almost_equal((x1, x2, y1, y2), ax.images[0].get_extent())
+    img = ax.images[0].get_array()
+    assert img.shape == (size, size, 4)
+    # Check the order of the four by four tiles at zoom 12 and the single
+    # tile at zoom 10, sampling the same pixel in each tile.
+    if zoom_adjust == 1:
+        expected = 212 + np.arange(4) + 10 * np.arange(4)[:, None]
+    else:
+        expected = [[252]]
+    np.testing.assert_array_equal(img[20::256, 120::256, 2], expected)
 
 
-@pytest.mark.network
-def test_add_basemap_warping():
+def test_add_basemap_warping(sample_tiles):
     # Test on-th-fly warping
     x1, x2 = -105.5, -105.00
     y1, y2 = 39.56, 40.13
@@ -876,41 +854,34 @@ def test_add_basemap_warping():
     )
     assert ax.get_xlim() == (x1, x2)
     assert ax.get_ylim() == (y1, y2)
-    assert ax.images[0].get_array()[:, :, :3].sum() == pytest.approx(978096737, rel=0.1)
-    assert ax.images[0].get_array().shape == (1135, 1183, 4)
-    assert_array_almost_equal(
-        ax.images[0].get_array()[:, :, :3].mean(), 242.8174808, decimal=0
-    )
-    assert_array_almost_equal(ax.images[0].get_array().mean(), 245.8631, decimal=0)
+    img = ax.images[0].get_array()
+    assert img.shape == (1135, 1183, 4)
+    np.testing.assert_allclose(img[100, 100], [87, 113, 238, 255], atol=1)
+    np.testing.assert_allclose(img[700, 750], [137, 23, 14, 255], atol=1)
 
 
-@pytest.mark.network
-def test_add_basemap_warping_local():
+def test_add_basemap_warping_local(sample_tiles, tmp_path):
     # Test local source warping
     x1, x2 = -105.5, -105.00
     y1, y2 = 39.56, 40.13
     _ = cx.bounds2raster(
-        x1, y1, x2, y2, "./test2.tif", ll=True, source=cx.providers.CartoDB.Positron
+        x1, y1, x2, y2, tmp_path / "test2.tif", ll=True,
+        source=cx.providers.CartoDB.Positron,
     )
     f, ax = matplotlib.pyplot.subplots(1)
     ax.set_xlim(x1, x2)
     ax.set_ylim(y1, y2)
-    cx.add_basemap(ax, source="./test2.tif", crs="epsg:4326", attribution=None)
+    cx.add_basemap(ax, source=tmp_path / "test2.tif", crs="epsg:4326", attribution=None)
     assert ax.get_xlim() == (x1, x2)
     assert ax.get_ylim() == (y1, y2)
 
-    assert ax.images[0].get_array()[:, :, :3].sum() == pytest.approx(613344449, rel=0.1)
-    assert ax.images[0].get_array().shape == (980, 862, 4)
-    assert_array_almost_equal(
-        ax.images[0].get_array()[:, :, :3].mean(), 242.0192121, decimal=0
-    )
-
-    assert ax.images[0].get_array().sum() == pytest.approx(827789504, rel=0.1)
-    assert_array_almost_equal(ax.images[0].get_array().mean(), 244.9777167, decimal=0)
+    img = ax.images[0].get_array()
+    assert img.shape == (980, 862, 4)
+    np.testing.assert_allclose(img[100, 100], [39, 204, 239, 255], atol=1)
+    np.testing.assert_allclose(img[700, 750], [77, 98, 15, 255], atol=1)
 
 
-@pytest.mark.network
-def test_add_basemap_overlay():
+def test_add_basemap_overlay(sample_tiles):
     x1, x2, y1, y2 = [
         -11740727.544603072,
         -11701591.786121061,
@@ -929,20 +900,11 @@ def test_add_basemap_overlay():
     ax_extent = (x1, x2, y1, y2)
     assert ax.axis() == ax_extent
 
-    # check totals on lowest (opaque terrain) base layer
     assert_array_almost_equal(ax_extent, ax.images[0].get_extent())
-    assert ax.images[0].get_array()[:, :, :3].sum() == pytest.approx(40383835, rel=0.1)
-    assert ax.images[0].get_array().sum() == pytest.approx(57095515, rel=0.1)
-    assert ax.images[0].get_array().shape == (256, 256, 4)
-    assert_array_almost_equal(
-        ax.images[0].get_array()[:, :, :3].mean(), 205.402806, decimal=0
-    )
-    assert_array_almost_equal(ax.images[0].get_array().mean(), 217.8021049, decimal=0)
-
-    # check totals on overaly (mostly transparent labels) layer
-    assert ax.images[1].get_array().sum() == pytest.approx(1677372, rel=0.1)
-    assert ax.images[1].get_array().shape == (256, 256, 4)
-    assert_array_almost_equal(ax.images[1].get_array().mean(), 6.1157760, decimal=0)
+    base, labels = (image.get_array() for image in ax.images)
+    assert base.shape == labels.shape == (256, 256, 4)
+    np.testing.assert_array_equal(base[..., 3], 255)
+    np.testing.assert_array_equal(labels[0, :, 3], np.arange(256))
 
     # create a new map
     fig, ax = matplotlib.pyplot.subplots(1)
@@ -955,8 +917,8 @@ def test_add_basemap_overlay():
 
     # check that z-order of overlay is higher than that of base layer
     assert ax.images[0].zorder > ax.images[1].zorder
-    assert ax.images[0].get_array().sum() == pytest.approx(1677372, rel=0.1)
-    assert ax.images[1].get_array().sum() == pytest.approx(57095515, rel=0.1)
+    np.testing.assert_array_equal(ax.images[0].get_array(), labels)
+    np.testing.assert_array_equal(ax.images[1].get_array(), base)
 
 
 @pytest.mark.network
