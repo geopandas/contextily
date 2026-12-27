@@ -104,7 +104,8 @@ def bounds2raster(
         The tile source: web tile provider or path to local file. The web tile
         provider can be in the form of a :class:`xyzservices.TileProvider` object or a
         URL. The placeholders for the XYZ in the URL need to be `{x}`, `{y}`,
-        `{z}`, respectively. For local file paths, the file is read with
+        `{z}`, respectively. Use `{-y}` instead of `{y}` for TMS tiles
+        numbered from the bottom. For local file paths, the file is read with
         `rasterio` and all bands are loaded into the basemap.
         IMPORTANT: tiles are assumed to be in the Spherical Mercator
         projection (EPSG:3857), unless the `crs` keyword is specified.
@@ -231,7 +232,8 @@ def bounds2img(
         The tile source: web tile provider or path to local file. The web tile
         provider can be in the form of a :class:`xyzservices.TileProvider` object or a
         URL. The placeholders for the XYZ in the URL need to be `{x}`, `{y}`,
-        `{z}`, respectively. For local file paths, the file is read with
+        `{z}`, respectively. Use `{-y}` instead of `{y}` for TMS tiles
+        numbered from the bottom. For local file paths, the file is read with
         `rasterio` and all bands are loaded into the basemap.
         IMPORTANT: tiles are assumed to be in the Spherical Mercator
         projection (EPSG:3857), unless the `crs` keyword is specified.
@@ -295,7 +297,12 @@ def bounds2img(
     zoom = _validate_zoom(zoom, provider, auto=auto_zoom)
     # create list of tiles to download
     tiles = list(mt.tiles(w, s, e, n, [zoom]))
-    tile_urls = [provider.build_url(x=tile.x, y=tile.y, z=tile.z) for tile in tiles]
+    # TMS counts rows from the south. Keep XYZ coordinates for the mosaic.
+    tms = "{-y}" in provider["url"]
+    tile_urls = []
+    for tile in tiles:
+        extra = {"-y": 2**tile.z - 1 - tile.y} if tms else {}
+        tile_urls.append(provider.build_url(x=tile.x, y=tile.y, z=tile.z, **extra))
     # download tiles
     if n_connections < 1 or not isinstance(n_connections, int):
         raise ValueError(f"n_connections must be a positive integer value.")
