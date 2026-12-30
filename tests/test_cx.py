@@ -1103,3 +1103,22 @@ def test_retryer_raises_when_retries_exhausted():
                 max_retries=0,
                 headers={},
             )
+
+
+@pytest.mark.parametrize("retries", [0, 1])
+def test_bounds2raster_retry_settings(tmp_path, retries):
+    response = requests.Response()
+    response.status_code = 503
+    with patch("contextily.tile.requests.get", return_value=response) as get, \
+            patch("contextily.tile.time.sleep") as sleep:
+        with pytest.raises(requests.HTTPError, match="503"):
+            cx.bounds2raster(
+                -106, 26, -94, 36, tmp_path / "tiles.tif",
+                zoom=4, ll=True, source=cx.providers.OpenStreetMap.Mapnik,
+                use_cache=False, wait=7, max_retries=retries,
+            )
+    assert get.call_count == 1 + retries
+    if retries:
+        sleep.assert_called_once_with(7)
+    else:
+        sleep.assert_not_called()
