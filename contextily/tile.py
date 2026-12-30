@@ -162,6 +162,8 @@ def bounds2raster(
         source=source,
         headers=headers,
         ll=True,
+        wait=wait,
+        max_retries=max_retries,
         n_connections=n_connections,
         use_cache=use_cache,
         timeout=timeout
