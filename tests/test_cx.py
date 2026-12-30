@@ -36,12 +36,7 @@ def test_bounds2raster():
     )
     with rio.open("test.tif") as rtr:
         img = np.array([band for band in rtr.read()]).transpose(1, 2, 0)
-        solu = (
-            -12528334.684053527,
-            2509580.5126589066,
-            -10023646.141204873,
-            5014269.05550756,
-        )
+        solu = mt.xy_bounds(3, 6, 4)
         for i, j in zip(rtr.bounds, solu):
             assert round(i - j, TOL) == 0
     # Check approximate pixel values instead of exact matches for robustness
@@ -71,12 +66,7 @@ def test_bounds2raster():
         assert_array_almost_equal(
             ext, (0.0, 939258.2035682457, 6261721.35712164, 6887893.492833804)
         )
-        rtr_bounds = [
-            -611.49622628141,
-            6262332.853347922,
-            938646.7073419644,
-            6888504.989060086,
-        ]
+        rtr_bounds = [ext[0], ext[2], ext[1], ext[3]]
         assert_array_almost_equal(list(rtr.bounds), rtr_bounds)
 
 
@@ -500,10 +490,10 @@ def test_warp_tiles():
         np.array(wext),
         np.array(
             [
-                -112.54394531249996,
-                -90.07903186397023,
-                21.966726124122374,
-                41.013065787006276,
+                -112.5,
+                -90.03135050032274,
+                21.93039088511116,
+                40.979898069620134,
             ]
         ),
     )
@@ -558,7 +548,7 @@ def test_ll2wdw():
     _ = cx.bounds2raster(w, s, e, n, "test.tif", zoom=4, ll=True)
     with rio.open("test.tif") as rtr:
         wdw = cx.tile.bb2wdw(hou, rtr)
-        assert wdw == ((152, 161), (189, 199))
+        assert wdw == ((152, 160), (189, 199))
 
 
 def test__sm2ll():
@@ -900,7 +890,7 @@ def test_add_basemap_warping_local():
     assert ax.get_ylim() == (y1, y2)
 
     assert ax.images[0].get_array()[:, :, :3].sum() == pytest.approx(613344449, rel=0.1)
-    assert ax.images[0].get_array().shape == (980, 862, 4)
+    assert ax.images[0].get_array().shape == (981, 861, 4)
     assert_array_almost_equal(
         ax.images[0].get_array()[:, :, :3].mean(), 242.0192121, decimal=0
     )
@@ -1103,3 +1093,23 @@ def test_retryer_raises_when_retries_exhausted():
                 max_retries=0,
                 headers={},
             )
+
+
+def test_bounds2raster_preserves_tile_edges(tmp_path):
+    img = np.arange(24, dtype=np.uint8).reshape(2, 4, 3)
+    extent = (10, 50, 20, 40)
+    path = tmp_path / "tiles.tif"
+    with patch("contextily.tile.bounds2img", return_value=(img, extent)):
+        cx.bounds2raster(10, 20, 50, 40, path)
+    with rio.open(path) as raster:
+        assert tuple(raster.bounds) == (10, 20, 50, 40)
+        assert raster.xy(0, 0) == (15, 35)
+        np.testing.assert_array_equal(raster.read(), img.transpose(2, 0, 1))
+
+
+def test_warp_tiles_identity_preserves_tile_edges():
+    img = np.arange(24, dtype=np.uint8).reshape(2, 4, 3)
+    extent = (10, 50, 20, 40)
+    warped, bounds = cx.warp_tiles(img, extent, t_crs="EPSG:3857")
+    assert bounds == extent
+    np.testing.assert_array_equal(warped, img)

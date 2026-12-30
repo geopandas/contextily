@@ -18,7 +18,7 @@ import rasterio as rio
 from PIL import Image, UnidentifiedImageError
 from joblib import Memory as _Memory
 from joblib import Parallel, delayed
-from rasterio.transform import from_origin
+from rasterio.transform import from_bounds
 from rasterio.io import MemoryFile
 from rasterio.vrt import WarpedVRT
 from rasterio.enums import Resampling
@@ -170,14 +170,9 @@ def bounds2raster(
     # Write
     # ---
     h, w, b = Z.shape
-    # --- https://mapbox.github.io/rasterio/quickstart.html#opening-a-dataset-in-writing-mode
+    # Tile extents are outer pixel edges, not pixel centers.
     minX, maxX, minY, maxY = ext
-    x = np.linspace(minX, maxX, w)
-    y = np.linspace(minY, maxY, h)
-    resX = (x[-1] - x[0]) / w
-    resY = (y[-1] - y[0]) / h
-    transform = from_origin(x[0] - resX / 2, y[-1] + resY / 2, resX, resY)
-    # ---
+    transform = from_bounds(minX, minY, maxX, maxY, w, h)
     with rio.open(
         path,
         "w",
@@ -373,14 +368,9 @@ def warp_tiles(img, extent, t_crs="EPSG:4326", resampling=Resampling.bilinear):
         image
     """
     h, w, b = img.shape
-    # --- https://rasterio.readthedocs.io/en/latest/quickstart.html#opening-a-dataset-in-writing-mode
+    # Tile extents are outer pixel edges, not pixel centers.
     minX, maxX, minY, maxY = extent
-    x = np.linspace(minX, maxX, w)
-    y = np.linspace(minY, maxY, h)
-    resX = (x[-1] - x[0]) / w
-    resY = (y[-1] - y[0]) / h
-    transform = from_origin(x[0] - resX / 2, y[-1] + resY / 2, resX, resY)
-    # ---
+    transform = from_bounds(minX, minY, maxX, maxY, w, h)
     w_img, bounds, _ = _warper(
         img.transpose(2, 0, 1), transform, "EPSG:3857", t_crs, resampling
     )
