@@ -692,12 +692,9 @@ def test_add_basemap():
 def test_add_basemap_local_source():
     # Test local source
     ## Windowed read
-    subset = (
-        -11730803.981631357,
-        -11711668.223149346,
-        4862910.488797557,
-        4882046.247279563,
-    )
+    # Keep the window 10 km inside each outer edge of the Boulder tile.
+    west, south, east, north = mt.xy_bounds(mt.tile(-105.27, 40.015, 10))
+    subset = (west + 10000, east - 10000, south + 10000, north - 10000)
 
     f, ax = matplotlib.pyplot.subplots(1)
     ax.set_xlim(subset[0], subset[1])
@@ -764,13 +761,7 @@ def test_add_basemap_full_read():
     loc = cx.Place(SEARCH, path="./test2.tif", zoom_adjust=ADJUST, geocoder=geocoder)
     cx.add_basemap(ax, source="./test2.tif", reset_extent=False)
 
-    raster_extent = (
-        -11740803.981631,
-        -11701668.223149,
-        4852910.488798,
-        4892046.24728,
-    )
-    assert_array_almost_equal(raster_extent, ax.images[0].get_extent())
+    assert_array_almost_equal(loc.bbox_map, ax.images[0].get_extent())
     assert ax.images[0].get_array()[:, :, :3].sum() == pytest.approx(40383835, rel=0.1)
     assert ax.images[0].get_array().sum() == pytest.approx(57095515, rel=0.1)
     assert ax.images[0].get_array().shape == (256, 256, 4)
