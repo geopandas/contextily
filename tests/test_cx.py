@@ -23,6 +23,26 @@ ADJUST = -3  # To save download size / time
 # Tile
 
 
+def test_bounds2raster_preserves_tile_edges(tmp_path):
+    img = np.arange(24, dtype=np.uint8).reshape(2, 4, 3)
+    extent = (10, 50, 20, 40)
+    path = tmp_path / "tiles.tif"
+    with patch("contextily.tile.bounds2img", return_value=(img, extent)):
+        cx.bounds2raster(10, 20, 50, 40, path)
+    with rio.open(path) as raster:
+        assert tuple(raster.bounds) == (10, 20, 50, 40)
+        assert raster.xy(0, 0) == (15, 35)
+        np.testing.assert_array_equal(raster.read(), img.transpose(2, 0, 1))
+
+
+def test_warp_tiles_identity_preserves_tile_edges():
+    img = np.arange(24, dtype=np.uint8).reshape(2, 4, 3)
+    extent = (10, 50, 20, 40)
+    warped, bounds = cx.warp_tiles(img, extent, t_crs="EPSG:3857")
+    assert bounds == extent
+    np.testing.assert_array_equal(warped, img)
+
+
 @pytest.mark.network
 def test_bounds2raster():
     w, s, e, n = (
@@ -1093,23 +1113,3 @@ def test_retryer_raises_when_retries_exhausted():
                 max_retries=0,
                 headers={},
             )
-
-
-def test_bounds2raster_preserves_tile_edges(tmp_path):
-    img = np.arange(24, dtype=np.uint8).reshape(2, 4, 3)
-    extent = (10, 50, 20, 40)
-    path = tmp_path / "tiles.tif"
-    with patch("contextily.tile.bounds2img", return_value=(img, extent)):
-        cx.bounds2raster(10, 20, 50, 40, path)
-    with rio.open(path) as raster:
-        assert tuple(raster.bounds) == (10, 20, 50, 40)
-        assert raster.xy(0, 0) == (15, 35)
-        np.testing.assert_array_equal(raster.read(), img.transpose(2, 0, 1))
-
-
-def test_warp_tiles_identity_preserves_tile_edges():
-    img = np.arange(24, dtype=np.uint8).reshape(2, 4, 3)
-    extent = (10, 50, 20, 40)
-    warped, bounds = cx.warp_tiles(img, extent, t_crs="EPSG:3857")
-    assert bounds == extent
-    np.testing.assert_array_equal(warped, img)
