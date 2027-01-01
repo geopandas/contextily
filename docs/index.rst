@@ -14,6 +14,7 @@ Contents
    :caption: User Guide
 
    intro_guide
+   add_basemap_deepdive
    places_guide
    warping_guide
    working_with_local_files
